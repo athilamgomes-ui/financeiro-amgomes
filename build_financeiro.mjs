@@ -352,9 +352,20 @@ function modeloGrupo() {
     return Object.entries(acc).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([nome, valor]) => ({ nome, valor: Math.round(valor) }));
   };
   const topForn = mergeTop("topFornecedores"), topCli = mergeTop("topClientes");
-  // finaliza DRE do grupo: só mostra CMV/resultado do mês quando TODAS as 4 lojas têm o dado
+  // Finaliza o DRE do grupo. A linha do grupo só aparece quando TODA loja QUE FATUROU no mês tem
+  // o dado — critério por mês, não lista fixa de lojas (10/12/2026).
+  // Antes era `LOJAS.filter(l => l.key !== "L6")`: a L6 não bloqueava o grupo, mas a receita dela
+  // ENTRAVA na linha Receita enquanto o CMV e o Lucro Bruto dela ficavam fora. Resultado: a linha
+  // não fechava — dez/2026 mostrava Receita 193.690 − CMV 72.258, que dá 121.432, ao lado de um
+  // Lucro Bruto de 110.454. A diferença era exatamente a receita da L6 (R$ 10.978).
+  // Excluir a loja por NOME também não servia: antes de 11/2026 a L6 não existia e exigir o dado
+  // dela apagaria 10 meses do DRE. O critério certo é "faturou naquele mês".
   const dreG = g.dre.map(gd => {
-    const gi = g.dre.indexOf(gd), core = LOJAS.filter(l => l.key !== "L6");   // L6 (Express) ainda sem margem/despesa: não bloqueia o grupo
+    const gi = g.dre.indexOf(gd);
+    const core = LOJAS.filter(l => {
+      const d = M[l.key].dre[gi];
+      return d && d.receita > 0;            // loja sem venda no mês não tem o que informar
+    });
     const cmvKnown = core.every(l => M[l.key].dre[gi] && M[l.key].dre[gi].cmv != null), opexKnown = core.every(l => M[l.key].dre[gi] && M[l.key].dre[gi].opex != null);
     return {
       ym: gd.ym, mesN: gd.mesN, receita: gd.receita,
