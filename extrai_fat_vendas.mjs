@@ -24,7 +24,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const VENDAS_HTML = "/Users/elkgomes/Desktop/claude/dashboard-equipe/dashboard_amgomes.html";
-const LOJAS = ["L1", "L3", "L4", "L5"];
+const LOJAS = ["L1", "L3", "L4", "L5", "L6"];
+const LOJAS_OBRIG = ["L1", "L3", "L4", "L5"];   // L6 (Express) nasce em 16/11/2026: meses zerados antes disso são normais
 const log = m => process.stderr.write(`[extrai-fat] ${m}\n`);
 
 function arrOf(bloco, loja) {
@@ -55,10 +56,22 @@ try {
   const anoAnt = Number((obj.match(/anoAnterior\s*:\s*(\d{4})/) || [])[1]);
   const bAtual = subbloco(obj, "atual:");
   const bAnt = subbloco(obj, "anterior:");
+
+  // ── ANO FECHADO VEM DO ARQUIVO PERMANENTE, NÃO DO BLOCO TRUNCADO (10/12/2026) ──────────────
+  // O `anterior` do fatMensal é cortado no nº de meses JÁ DECORRIDOS do ano corrente (.slice(0,n)).
+  // Em janeiro isso são 1-2 meses: este script gravava fat_<ano anterior>.json com 1 mês POR CIMA
+  // dos 12 que estavam lá — e como fat_*.json está no .gitignore, era a única cópia. O dashboard
+  // de vendas agora publica `const FAT_HISTORICO` (espelho de fat_historico.json) com cada ano
+  // civil FECHADO inteiro; quando o ano anterior está lá, é dele que o financeiro lê.
+  let histAnos = {};
+  try {
+    const mh = html.match(/const\s+FAT_HISTORICO\s*=\s*(\{[\s\S]*?\});/);
+    if (mh) histAnos = JSON.parse(mh[1]);
+  } catch (e) { log("FAT_HISTORICO ilegível (" + e.message + ") — seguindo com o bloco `anterior`"); }
   if (!anoAtual || !anoAnt || !bAtual || !bAnt) { log("cabeçalho/blocos atual|anterior incompletos"); process.exit(3); }
 
   function montar(bloco, ano) {
-    const out = { ano, meses: null, L5: null, L4: null, L1: null, L3: null };
+    const out = { ano, meses: null, L5: null, L4: null, L1: null, L3: null, L6: null };
     let n = null;
     for (const L of LOJAS) {
       const a = arrOf(bloco, L);
@@ -68,18 +81,31 @@ try {
     }
     out.meses = Array.from({ length: n }, (_, i) => i + 1);
     // validação de sanidade: todo mês fechado > 0 (o corrente pode ser pequeno mas > 0)
-    for (const L of LOJAS) if (out[L].some((v, i) => !(v > 0))) { log(`${ano}: ${L} tem mês <=0 (${out[L].join(",")})`); return null; }
+    for (const L of LOJAS_OBRIG) if (out[L].some((v, i) => !(v > 0))) { log(`${ano}: ${L} tem mês <=0 (${out[L].join(",")})`); return null; }
     return out;
   }
 
   const f26 = montar(bAtual, anoAtual);
-  const f25 = montar(bAnt, anoAnt);
+  let f25 = montar(bAnt, anoAnt);
   if (!f26 || !f25) process.exit(3);
   if (f26.meses.length !== f25.meses.length) { log("atual e anterior com nº de meses diferente"); process.exit(3); }
 
+  // Ano anterior FECHADO e arquivado → usa os 12 meses do arquivo, não o recorte do painel.
+  const regAnt = histAnos[String(anoAnt)];
+  let fonteAnt = "bloco `anterior` do fatMensal";
+  if (regAnt && Array.isArray(regAnt.L1) && regAnt.L1.length === 12) {
+    const cheio = { ano: anoAnt, meses: regAnt.meses || Array.from({ length: 12 }, (_, i) => i + 1) };
+    for (const L of LOJAS) cheio[L] = (regAnt[L] || Array(12).fill(0)).slice(0, 12);
+    f25 = cheio;
+    fonteAnt = "FAT_HISTORICO (ano fechado, 12 meses)";
+    // fat_<ano>_full.json é o que o build usa para a SAZONALIDADE do Q4. Antes só existia o
+    // fat_2025_full.json, feito à mão uma vez; agora cada ano fechado gera o seu sozinho.
+    fs.writeFileSync(path.join(DIR, `fat_${anoAnt}_full.json`), JSON.stringify(cheio));
+  }
+
   fs.writeFileSync(path.join(DIR, `fat_${anoAtual}.json`), JSON.stringify(f26));
   fs.writeFileSync(path.join(DIR, `fat_${anoAnt}.json`), JSON.stringify(f25));
-  log(`OK: fat_${anoAtual}.json (${f26.meses.length}m, set L1=${f26.L1[8] ?? "?"}) + fat_${anoAnt}.json — fonte ÚNICA = Vendas`);
+  log(`OK: fat_${anoAtual}.json (${f26.meses.length}m, set L1=${f26.L1[8] ?? "?"}) + fat_${anoAnt}.json (${f25.meses.length}m, fonte: ${fonteAnt}) — fonte ÚNICA = Vendas`);
   process.exit(0);
 } catch (e) {
   log("FALHA: " + (e.message || e));

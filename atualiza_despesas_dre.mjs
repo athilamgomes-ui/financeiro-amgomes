@@ -24,13 +24,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const RAW = path.join(DIR, "financeiro_raw.json");
-const CACHE = path.join(DIR, "dre_despesas_2026.json");
-const LOJAS = ["L1", "L3", "L4", "L5"];
+// Cache ÚNICO e ACUMULATIVO: as chaves são 'AAAA-MM', então ele sempre atravessou anos — o nome
+// com "2026" era herança do mês em que nasceu e viraria uma mentira em 2027 (a virada não quebrava
+// nada aqui, mas quem fosse depurar em 2027 abriria um arquivo "de 2026" cheio de 2027). Passa a
+// ser dre_despesas.json; o legado é lido e migrado automaticamente na primeira execução.
+const CACHE = path.join(DIR, "dre_despesas.json");
+const CACHE_LEGADO = path.join(DIR, "dre_despesas_2026.json");
+const LOJAS = ["L1", "L3", "L4", "L5", "L6"];
 const log = m => process.stderr.write(`[despesas-dre] ${m}\n`);
 
 let raw; try { raw = JSON.parse(fs.readFileSync(RAW, "utf8")); } catch (e) { log("financeiro_raw.json ausente — " + e.message); process.exit(1); }
 const ANO = new Date().getFullYear();
-let cache; try { cache = JSON.parse(fs.readFileSync(CACHE, "utf8")); } catch { cache = { ano: ANO, L1: {}, L3: {}, L4: {}, L5: {} }; }
+let cache;
+try { cache = JSON.parse(fs.readFileSync(CACHE, "utf8")); }
+catch {
+  try { cache = JSON.parse(fs.readFileSync(CACHE_LEGADO, "utf8")); log(`migrado de ${path.basename(CACHE_LEGADO)} (o legado fica no disco como backup)`); }
+  catch { cache = { L1: {}, L3: {}, L4: {}, L5: {} }; }
+}
 for (const L of LOJAS) if (!cache[L]) cache[L] = {};
 
 let n = 0;
@@ -44,7 +54,8 @@ for (const L of LOJAS) {
     n++;
   }
 }
-cache.ano = ANO;
+delete cache.ano;                       // cache é multi-ano; um campo "ano" só confundiria
+cache._descricao = "Despesas pagas (regime CAIXA) por loja e por mês 'AAAA-MM'. ACUMULATIVO: atravessa anos, meses fechados nunca mudam.";
 cache.atualizadoEm = new Date().toISOString();
 fs.writeFileSync(CACHE, JSON.stringify(cache));
 log(`OK: ${n} loja×mês atualizados · meses L1=[${Object.keys(cache.L1).sort().join(",")}]`);

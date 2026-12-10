@@ -33,12 +33,36 @@ function cifrar(plain, senha) {
 const rd = f => JSON.parse(fs.readFileSync(path.join(DIR, f), "utf8"));
 const rdOpt = f => { try { return rd(f); } catch { return null; } };
 const fin = rd("financeiro_raw.json");
-const fat26 = rd("fat_2026.json");
-const fat25 = rd("fat_2025.json");
+// ── ANO VEM DO RELÓGIO, NÃO DO CÓDIGO (10/12/2026, auditoria da virada de ano) ───────────────
+// Até aqui o build lia "fat_2026.json"/"fat_2025.json"/"margem_2026.json" com o ano ESCRITO no
+// código, enquanto o atualizar_financeiro.sh já gravava fat_$AAAA.json. Em 2027 o pipeline
+// coletaria 2027 para arquivos novos e o painel continuaria mostrando 2026 — congelado, sem erro
+// visível, que é o tipo de falha silenciosa que este painel já sofreu antes. Os nomes de variável
+// (fat26/fat25) são históricos e ficam: apontam para o ano CORRENTE e o ANTERIOR.
+// ANO_CIVIL_FORCE existe só para TESTAR a virada de ano fora de 1º de janeiro (mesma convenção
+// do atualiza_fatmensal.mjs). Em produção nunca é definido.
+const ANO = parseInt(process.env.ANO_CIVIL_FORCE || "", 10) || new Date().getFullYear();
+const ANO_ANT = ANO - 1;
+// Erro explícito em vez de ENOENT cru: o caso real é "virou o ano e o pipeline de VENDAS ainda não
+// rodou hoje", já que é ele quem gera o fat_<ano>.json (via extrai_fat_vendas). Falhar alto é o
+// certo aqui — o .sh restaura o painel anterior (exit 20) em vez de publicar um ano congelado.
+const rdAno = (f, oque) => {
+  try { return rd(f); }
+  catch (e) {
+    if (e.code === "ENOENT") {
+      console.error(`[build] ERRO: ${f} não existe (${oque} de ${ANO}). Normalmente é virada de ano com o pipeline de VENDAS ainda não executado — ele gera esse arquivo. Rode: bash /Users/elkgomes/Desktop/claude/dashboard-equipe/atualizar_amgomes.sh e depois o financeiro.`);
+    }
+    throw e;
+  }
+};
+const fat26 = rdAno(`fat_${ANO}.json`, "faturamento do ano corrente");
+const fat25 = rdAno(`fat_${ANO_ANT}.json`, "faturamento do ano anterior");
 // ── DRE (01/10/2026): margem/CMV real do ERP (custo época, limpo de custo corrompido) + despesas
 // pagas por caixa. Ambos opcionais — sem eles, a seção DRE some e o resto do painel segue igual. ──
-const margemData = rdOpt("margem_2026.json");     // {ano,meses,L1:[{fat,custo,custoRaw,margem,margemRaw,anomalias}],...}
-const despesasData = rdOpt("dre_despesas_2026.json"); // {ano,L1:{"2026-09":{total,cats:[{nome,valor}]}},...}
+const margemData = rdOpt(`margem_${ANO}.json`);   // {ano,meses,L1:[{fat,custo,custoRaw,margem,margemRaw,anomalias}],...}
+// despesas: cache ÚNICO e acumulativo (chaves 'AAAA-MM', atravessa anos). O nome antigo trazia o
+// ano, o que era mentira — ele nunca foi por ano. Lê o novo, cai no antigo enquanto não migrou.
+const despesasData = rdOpt("dre_despesas.json") || rdOpt("dre_despesas_2026.json"); // {L1:{"2026-09":{total,cats:[...]}},...}
 const r2c = n => Math.round((n || 0) * 100) / 100;
 
 // ── EM TRÂNSITO: pedidos ENVIADO/FATURADO ainda NÃO lançados no ERP (caixa já comprometido) ──
@@ -54,10 +78,10 @@ async function fetchEmTransito() {
     const row = (await r.json())[0];
     const plm = row && row.dados && row.dados.porLojaMes;
     if (!plm) return null;
-    const out = { L1: {}, L3: {}, L4: {}, L5: {} };
+    const out = { L1: {}, L3: {}, L4: {}, L5: {}, L6: {} };
     const add = (dst, obj, f = 1) => { for (const [mk, v] of Object.entries(obj || {})) dst[mk] = r2c((dst[mk] || 0) + v * f); };
     add(out.L1, plm.ALTAMIRA, 0.5); add(out.L4, plm.ALTAMIRA, 0.5);  // Altamira = L1+L4 (½ cada)
-    add(out.L3, plm.ITAITUBA, 1); add(out.L5, plm.SANTAREM, 1);
+    add(out.L3, plm.ITAITUBA, 1); add(out.L5, plm.SANTAREM, 1); add(out.L6, plm.EXPRESS, 1);
     return { porLoja: out, atualizadoEm: row.atualizado_em || null };
   } catch { return null; }
 }
@@ -92,6 +116,7 @@ const LOJAS = [
   { key: "L3", nome: "Casa da Beleza", cidade: "Itaituba", cor: "#0ea5e9" },
   { key: "L4", nome: "MissBeleza", cidade: "Altamira", cor: "#8b5cf6" },
   { key: "L5", nome: "MissBeleza", cidade: "Santarém", cor: "#ec4899" },
+  { key: "L6", nome: "MissBeleza", cidade: "Santarém Express", cor: "#0d9488" },
 ];
 
 // ── mapeamento categoria (Conta Débito) → bucket do DRE ──
@@ -136,7 +161,7 @@ const DIVIDA_INTERNA = CFG.dividaInterna || null; // { devedor, credor, total, v
 
 // ── faturamento mensal COMPLETO de 2025 (12 meses) p/ sazonalidade do Q4 ──────
 // Arquivo de dado (gitignored). Se ausente, a projeção cai no ritmo achatado (fallback honesto).
-const fat25full = (() => { try { return rd("fat_2025_full.json"); } catch { return null; } })();
+const fat25full = (() => { try { return rd(`fat_${ANO_ANT}_full.json`); } catch { return null; } })();
 const TEM_SAZONAL = !!(fat25full && fat25full.L1 && fat25full.L1.length >= 12);
 const somaN = (arr, n) => (arr || []).slice(0, n).reduce((s, v) => s + (v || 0), 0);
 // crescimento YTD por loja (meses fechados Jan–Jul: índices 0..6) = 2026 / 2025
@@ -148,7 +173,7 @@ function crescLoja(key) {
 // projeção de faturamento de um mês futuro de 2026 = faturamento 2025 daquele mês × crescimento
 function projMesLoja(key, mes1a12) {
   if (!TEM_SAZONAL) return 0;
-  return (fat25full[key][mes1a12 - 1] || 0) * crescLoja(key);
+  return ((fat25full[key] || [])[mes1a12 - 1] || 0) * crescLoja(key);
 }
 const diasNoMes = (y, m) => new Date(y, m, 0).getDate(); // m 1-12
 function diasDaSemana(k) { const [y, m, d] = k.split("-").map(Number); const out = []; let dt = new Date(y, m - 1, d); for (let i = 0; i < 7; i++) { out.push(dt); dt = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 1); } return out; }
@@ -329,7 +354,8 @@ function modeloGrupo() {
   const topForn = mergeTop("topFornecedores"), topCli = mergeTop("topClientes");
   // finaliza DRE do grupo: só mostra CMV/resultado do mês quando TODAS as 4 lojas têm o dado
   const dreG = g.dre.map(gd => {
-    const cmvKnown = gd.nCmv === 4, opexKnown = gd.nDesp === 4;
+    const gi = g.dre.indexOf(gd), core = LOJAS.filter(l => l.key !== "L6");   // L6 (Express) ainda sem margem/despesa: não bloqueia o grupo
+    const cmvKnown = core.every(l => M[l.key].dre[gi] && M[l.key].dre[gi].cmv != null), opexKnown = core.every(l => M[l.key].dre[gi] && M[l.key].dre[gi].opex != null);
     return {
       ym: gd.ym, mesN: gd.mesN, receita: gd.receita,
       cmv: cmvKnown ? gd.cmv : null, lucroBruto: cmvKnown ? gd.lucroBruto : null,
