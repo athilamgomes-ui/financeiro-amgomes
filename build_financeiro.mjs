@@ -164,10 +164,14 @@ const DIVIDA_INTERNA = CFG.dividaInterna || null; // { devedor, credor, total, v
 const fat25full = (() => { try { return rd(`fat_${ANO_ANT}_full.json`); } catch { return null; } })();
 const TEM_SAZONAL = !!(fat25full && fat25full.L1 && fat25full.L1.length >= 12);
 const somaN = (arr, n) => (arr || []).slice(0, n).reduce((s, v) => s + (v || 0), 0);
-// crescimento YTD por loja (meses fechados Jan–Jul: índices 0..6) = 2026 / 2025
+// crescimento YTD por loja sobre os MESES JÁ FECHADOS do ano corrente contra os mesmos do ano
+// anterior. Com menos de 3 meses fechados (jan–mar) não há base: projeta sem crescimento (1).
+// (Até 02/01/2027 eram 7 meses fixos → na virada dividia 1 mês por 7 e zerava a projeção.)
 function crescLoja(key) {
   if (!TEM_SAZONAL) return 1;
-  const a = somaN(fat26[key], 7), b = somaN(fat25full[key], 7);
+  const n = new Date().getMonth();
+  if (n < 3) return 1;
+  const a = somaN(fat26[key], n), b = somaN(fat25full[key], n);
   return b > 0 ? a / b : 1;
 }
 // projeção de faturamento de um mês futuro de 2026 = faturamento 2025 daquele mês × crescimento
@@ -185,7 +189,8 @@ function entradaBrutaSemanaLoja(key, k, ritmoCurDia) {
     if (ym < MES_ATUAL) continue;                    // dia já passado
     if (ym === MES_ATUAL || !TEM_SAZONAL) { g += ritmoCurDia; continue; } // mês em curso: rate estável (realizado+sazonal)
     const mesN = dt.getMonth() + 1;
-    g += projMesLoja(key, mesN) / diasNoMes(dt.getFullYear(), mesN);   // futuro: run-rate sazonal
+    const proj = projMesLoja(key, mesN);
+    g += proj > 0 ? proj / diasNoMes(dt.getFullYear(), mesN) : ritmoCurDia;   // loja sem esse mês no ano anterior (L6) → ritmo atual
   }
   return g;
 }
@@ -219,7 +224,7 @@ function modeloLoja(key, idx) {
   // projeção ESTÁVEL do mês corrente = realizado até hoje + sazonal p/ os dias que faltam.
   // Converge pro real conforme o mês anda; não sofre com o ruído dos primeiros dias.
   const curMesN = now.getMonth() + 1, curDias = diasNoMes(now.getFullYear(), curMesN);
-  const projCurMes = TEM_SAZONAL
+  const projCurMes = TEM_SAZONAL && projMesLoja(key, curMesN) > 0
     ? fatAtual + projMesLoja(key, curMesN) * Math.max(0, curDias - diaAtual) / curDias
     : ritmoDia * curDias;
   const ritmoCurDia = curDias ? projCurMes / curDias : ritmoDia; // rate/dia estável p/ o mês corrente
@@ -472,7 +477,7 @@ function serieMini(m) {
   return `<div class="spark">${meses.map((mi, i) => {
     const h = 100 * s[i] / max, h25 = 100 * (s25[i] || 0) / max;
     const yo = s25[i] ? pct(s[i] - s25[i], s25[i]) : 0;
-    return `<div class="spark-col" title="${MESES_PT[mi - 1]}: ${fmt(s[i])} · 2025: ${fmt(s25[i] || 0)} (${fmtPct(yo)})">
+    return `<div class="spark-col" title="${MESES_PT[mi - 1]}: ${fmt(s[i])} · ${ANO_ANT}: ${fmt(s25[i] || 0)} (${fmtPct(yo)})">
       <div class="spark-bars"><span class="sb25" style="height:${h25.toFixed(0)}%"></span><span class="sb26" style="height:${h.toFixed(0)}%"></span></div>
       <div class="spark-lbl">${MESES_PT[mi - 1]}</div></div>`;
   }).join("")}</div>`;
@@ -587,9 +592,9 @@ function dreResumo(m) {
     <div class="dre2-row dre2-bold dre2-sum dre2-fim"><div class="dre2-lbl">= Resultado ${cur.emCurso ? '<span class="tag">parcial</span>' : ""}</div><div class="dre2-amt ${cur.resultado != null ? (cur.resultado >= 0 ? "ok" : "crit") : ""}">${cur.resultado == null ? "—" : fmt(cur.resultado)}</div>${resPct != null ? `<span class="dre2-pct ${resPct >= 0 ? "ok" : "crit"}">${resPct.toFixed(0)}%</span>` : "<span></span>"}</div>
   </div>
   <div class="dre2-cmp">
-    <span>vs ${mesNome(ant ? ant.ym : cur.ym)}: ${dRes == null ? "—" : `<b class="${dRes >= 0 ? "ok" : "crit"}">${dRes >= 0 ? "▲" : "▼"} ${fmtK(Math.abs(dRes))}</b> no resultado`}</span>
+    <span>vs ${ant ? mesNome(ant.ym) : "mês anterior"}: ${dRes == null ? "—" : `<b class="${dRes >= 0 ? "ok" : "crit"}">${dRes >= 0 ? "▲" : "▼"} ${fmtK(Math.abs(dRes))}</b> no resultado`}</span>
     <span>·</span>
-    <span>Receita YoY: <b class="${yoRec >= 0 ? "ok" : "crit"}">${rec25 ? fmtPct(yoRec) : "—"}</b> vs 2025</span>
+    <span>Receita YoY: <b class="${yoRec >= 0 ? "ok" : "crit"}">${rec25 ? fmtPct(yoRec) : "—"}</b> vs ${ANO_ANT}</span>
   </div>`;
 }
 
@@ -652,7 +657,7 @@ function tabContent(m, isGrupo) {
       <div id="fx-sem-${m.key}">
         <div class="legend legend-row"><i class="dot g"></i>Entra (venda líq. de cartão) <i class="dot r"></i>Sai (a pagar) <i class="dash"></i>saldo acumulado</div>
         ${svgFluxo(m.fluxo, m.key)}
-        <div class="note">${apertos > 0 ? `<b class="crit">${apertos} semana(s)</b> com compromissos acima da entrada líquida — semanas de aperto.` : "Em nenhuma semana os compromissos superam a entrada líquida — caixa folgado."} <b>Entra</b> = faturamento projetado ${TEM_SAZONAL ? "com <b>sazonalidade</b> (mês em curso pelo ritmo real; Set–Dez pela curva de 2025 × crescimento do ano)" : "pelo ritmo de vendas"}, <b>líquido da taxa de cartão</b> (−${fmtPct(CORTE_CARTAO * 100, 1)}); <b>Sai</b> = contas a pagar por vencimento (só o já lançado) + parcela da Caixa.</div>
+        <div class="note">${apertos > 0 ? `<b class="crit">${apertos} semana(s)</b> com compromissos acima da entrada líquida — semanas de aperto.` : "Em nenhuma semana os compromissos superam a entrada líquida — caixa folgado."} <b>Entra</b> = faturamento projetado ${TEM_SAZONAL ? "com <b>sazonalidade</b> (mês em curso pelo ritmo real; Set–Dez pela curva de ${ANO_ANT} × crescimento do ano)" : "pelo ritmo de vendas"}, <b>líquido da taxa de cartão</b> (−${fmtPct(CORTE_CARTAO * 100, 1)}); <b>Sai</b> = contas a pagar por vencimento (só o já lançado) + parcela da Caixa.</div>
       </div>
       <div id="fx-mes-${m.key}" style="display:none">
         <div class="legend legend-row"><i class="dot g"></i>Entra líquida <i class="dot r"></i>Compromisso (custo fixo reservado) <i class="dash"></i>caixa acumulado · <b>nº acima da barra = sobra de caixa</b></div>
@@ -662,7 +667,7 @@ function tabContent(m, isGrupo) {
     </section>
 
     <section class="card">
-      <div class="card-h"><h3>Faturamento mensal 2026</h3><span class="legend"><i class="dot faint"></i>2025 <i class="dot ind"></i>2026</span></div>
+      <div class="card-h"><h3>Faturamento mensal ${ANO}</h3><span class="legend"><i class="dot faint"></i>${ANO_ANT} <i class="dot ind"></i>${ANO}</span></div>
       ${serieMini(m)}
     </section>
   </div>
